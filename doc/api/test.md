@@ -1011,6 +1011,24 @@ each other in ways that are not possible when isolation is enabled. For example,
 if a test relies on global state, it is possible for that state to be modified
 by a test originating from another file.
 
+The test files also share the process with other code, such as the code that
+calls [`run()`][] or the [global setup and teardown][] module, which can keep the
+event loop alive after the tests. Therefore, the test run ends once all tests have
+finished and nothing keeps the event loop alive except for timers and handles that
+were active before the test files started to load, such as the IPC channel of a
+cluster worker, or a server that the global setup opened and its connections.
+Everything else that keeps the event loop alive, such as a pending file system
+operation, delays the end of the test run, no matter when it started or which code
+started it. If the [`--test`][] flag is used, modules that are preloaded with
+[`--import`][] or `--require` count as test files. Call `unref()` on timers and
+handles that are created later and should not delay the end of the test run.
+
+Test files can create tests after they have been loaded, for example in the
+callback of a timer. However, a test might be missing from the results if it is
+created after waiting only for something that was active before the test files
+started to load, or for something that does not keep the event loop alive. To avoid
+that, wait and create the test in an asynchronous [`suite()`][] function.
+
 #### Child process option inheritance
 
 When running tests in process isolation mode (the default), spawned child processes
@@ -1855,6 +1873,11 @@ added:
   - v18.9.0
   - v16.19.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/57394
+    description: If `isolation` is `'none'`, the returned stream ends even if
+                 timers or handles that were active before the test files
+                 started to load keep the process alive.
   - version: v27.0.0-alpha.0.5.0
     pr-url: https://github.com/nodejs/node/pull/68082
     description: Added the experimental `repeat` option.
@@ -1933,8 +1956,9 @@ changes:
     spawned. **Default:** `undefined`.
   * `isolation` {string} Configures the type of test isolation. If set to
     `'process'`, each test file is run in a separate child process. If set to
-    `'none'`, all test files run in the current process. **Default:**
-    `'process'`.
+    `'none'`, all test files run in the current process. See the
+    [test runner execution model][] section for more information.
+    **Default:** `'process'`.
   * `only` {boolean} If truthy, the test context will only run tests that
     have the `only` option set
   * `setup` {Function} A function that accepts the `TestsStream` instance
@@ -5726,6 +5750,7 @@ test.describe('my suite', (suite) => {
 [code coverage]: #collecting-code-coverage
 [configuration files]: cli.md#--config-filepath---config-file
 [describe options]: #describename-options-fn
+[global setup and teardown]: #global-setup-and-teardown
 [it options]: #testname-options-fn
 [module customization hooks]: module.md#customization-hooks
 [repeating tests]: #repeating-tests

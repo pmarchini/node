@@ -914,6 +914,162 @@ describe('with isolation="none"', () => {
     assert.match(child.stdout, /ok 1 - this should be executed/);
     assert.match(child.stdout, /# tests 1/);
   });
+
+  it('should end the stream while other handles keep the process alive', async () => {
+    const child = await common.spawnPromisified(process.execPath, [
+      fixtures.path('test-runner', 'isolation-none-keep-alive.mjs'),
+      join(testFixtures, 'default-behavior/test/random.cjs'),
+    ], { timeout: common.platformTimeout(10_000) });
+
+    assert.strictEqual(child.stderr, '');
+    assert.strictEqual(child.signal, null);
+    assert.strictEqual(child.code, 0);
+    assert.match(child.stdout, /summary success=true/);
+    assert.match(child.stdout, /stream ended/);
+  });
+
+  it('should end the stream without test files while other handles keep the process alive', async () => {
+    const child = await common.spawnPromisified(process.execPath, [
+      fixtures.path('test-runner', 'isolation-none-keep-alive.mjs'),
+    ], { timeout: common.platformTimeout(10_000) });
+
+    assert.strictEqual(child.stderr, '');
+    assert.strictEqual(child.stdout, 'summary success=true\nstream ended\n');
+    assert.strictEqual(child.code, 0);
+  });
+
+  it('should end the stream if a test is added to a suite too late', async () => {
+    const child = await common.spawnPromisified(process.execPath, [
+      fixtures.path('test-runner', 'isolation-none-keep-alive.mjs'),
+      fixtures.path('test-runner', 'isolation-none-late-subtest.mjs'),
+    ], { timeout: common.platformTimeout(10_000) });
+
+    assert.strictEqual(child.stderr, '');
+    assert.strictEqual(child.code, 0);
+    assert.deepStrictEqual(child.stdout.trim().split('\n'), [
+      'passed: suite',
+      'failed: test could not be started because its parent finished',
+      'summary success=false',
+      'stream ended',
+    ]);
+  });
+
+  it('should wait for suites, tests, and global after() hooks before ending the stream', async () => {
+    const child = await common.spawnPromisified(process.execPath, [
+      fixtures.path('test-runner', 'isolation-none-keep-alive.mjs'),
+      fixtures.path('test-runner', 'isolation-none-global-after.mjs'),
+    ], { timeout: common.platformTimeout(10_000) });
+
+    assert.strictEqual(child.stderr, '');
+    assert.strictEqual(child.signal, null);
+    assert.strictEqual(child.code, 0);
+    assert.deepStrictEqual(child.stdout.trim().split('\n'), [
+      'passed: passes',
+      'passed: suite',
+      'global after() hook ran',
+      'failed: global after() hook failed',
+      'summary success=false',
+      'stream ended',
+    ]);
+  });
+
+  it('should wait for tests and global after() hooks created by the code that calls run()', async () => {
+    const child = await common.spawnPromisified(process.execPath, [
+      fixtures.path('test-runner', 'isolation-none-no-files.mjs'),
+    ], { timeout: common.platformTimeout(10_000) });
+
+    assert.strictEqual(child.stderr, '');
+    assert.strictEqual(child.signal, null);
+    assert.strictEqual(child.code, 0);
+    assert.deepStrictEqual(child.stdout.trim().split('\n'), [
+      'passed: passes',
+      'passed: suite',
+      'global after() hook ran',
+      'failed: global after() hook failed',
+      'summary success=false',
+      'stream ended',
+    ]);
+  });
+
+  it('should report tests registered late while other handles keep the process alive', {
+    skip: !common.hasCrypto && 'missing crypto',
+  }, async () => {
+    const child = await common.spawnPromisified(process.execPath, [
+      fixtures.path('test-runner', 'isolation-none-keep-alive.mjs'),
+      fixtures.path('test-runner', 'isolation-none-late-tests.cjs'),
+    ], { timeout: common.platformTimeout(30_000) });
+
+    assert.strictEqual(child.stderr, '');
+    assert.strictEqual(child.signal, null);
+    assert.strictEqual(child.code, 0);
+    assert.strictEqual(child.stdout, [
+      'passed: while the file is loaded',
+      'passed: after a response over a connection that was just used',
+      'passed: after a timer',
+      'passed: after immediates',
+      'passed: after blocking the event loop',
+      'passed: after an accepted connection',
+      'passed: after a response over a connection that was in use',
+      'passed: after a request',
+      'passed: after a child process',
+      'passed: after a worker',
+      'passed: after a lock',
+      'passed: after a DNS query',
+      'passed: that waits for other code',
+      'global after() hook ran',
+      'summary success=true',
+      'stream ended',
+      '',
+    ].join('\n'));
+  });
+
+  it('should not wait for unrefed activity of the tests', async () => {
+    const child = await common.spawnPromisified(process.execPath, [
+      fixtures.path('test-runner', 'isolation-none-keep-alive.mjs'),
+      fixtures.path('test-runner', 'isolation-none-unref.mjs'),
+    ], { timeout: common.platformTimeout(10_000) });
+
+    assert.strictEqual(child.stderr, '');
+    assert.strictEqual(child.signal, null);
+    assert.strictEqual(child.code, 0);
+    assert.match(child.stdout, /stream ended/);
+  });
+
+  it('should end the stream of consecutive runs', async () => {
+    const child = await common.spawnPromisified(process.execPath, [
+      fixtures.path('test-runner', 'isolation-none-consecutive-runs.mjs'),
+      join(testFixtures, 'default-behavior/test/random.cjs'),
+      join(testFixtures, 'default-behavior/test/suite_and_test.cjs'),
+    ]);
+
+    assert.strictEqual(child.stderr, '');
+    assert.strictEqual(child.code, 0);
+    assert.strictEqual(child.stdout, 'stream ended\nstream ended\n');
+  });
+
+  // Regression test for https://github.com/nodejs/node/issues/60020
+  it('should end the stream in a cluster worker', async () => {
+    const child = await common.spawnPromisified(process.execPath, [
+      fixtures.path('test-runner', 'isolation-none-cluster-worker.mjs'),
+      join(testFixtures, 'default-behavior/test/random.cjs'),
+    ], { timeout: common.platformTimeout(10_000) });
+
+    assert.strictEqual(child.stderr, '');
+    assert.strictEqual(child.signal, null);
+    assert.strictEqual(child.code, 0);
+    assert.match(child.stdout, /stream ended/);
+  });
+
+  it('should load the test files before a cluster worker reads its messages', async () => {
+    const child = await common.spawnPromisified(process.execPath, [
+      fixtures.path('test-runner', 'isolation-none-cluster-worker.mjs'),
+      fixtures.path('test-runner', 'isolation-none-cluster-message.mjs'),
+    ], { timeout: common.platformTimeout(10_000) });
+
+    assert.strictEqual(child.stderr, '');
+    assert.strictEqual(child.stdout, 'passed: test of the primary process\nstream ended\n');
+    assert.strictEqual(child.code, 0);
+  });
 });
 
 // exitHandler doesn't run until after the tests / after hooks finish.

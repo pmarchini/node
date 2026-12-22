@@ -871,6 +871,7 @@ class Environment final : public MemoryRetainer {
   uv_async_t* task_queues_async() {
     return &task_queues_async_;
   }
+  int64_t task_queues_async_refs() const { return task_queues_async_refs_; }
 
   inline void IncreaseWaitingRequestCounter();
   inline void DecreaseWaitingRequestCounter();

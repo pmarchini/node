@@ -1,4 +1,4 @@
-import '../common/index.mjs';
+import * as common from '../common/index.mjs';
 import * as fixtures from '../common/fixtures.mjs';
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert';
@@ -55,7 +55,10 @@ async function runTest(
       env: {
         ...process.env,
         ...env
-      }
+      },
+      timeout: common.platformTimeout(10_000),
+      // The global teardown would run on SIGTERM.
+      killSignal: 'SIGKILL',
     }
   );
 
@@ -355,6 +358,22 @@ async function runTest(
 
       // Global teardown should run only once
       assert.strictEqual(GlobalTeardownOccurrences, 1);
+    });
+
+    it('should run globalTeardown when a server started by globalSetup is still open', {
+      skip: !runnerEnabled ? 'Skipping test as --test is not enabled' : false,
+    }, async () => {
+      const { stdout, stderr } = await runTest({
+        isolation,
+        globalSetupFile: 'server-setup-teardown.mjs',
+        testFiles: ['server-test-file.mjs'],
+        runnerEnabled,
+      });
+
+      assert.match(stdout, /pass 1/);
+      assert.match(stdout, /fail 0/);
+      assert.match(stdout, /Global teardown executed/);
+      assert.strictEqual(stderr, '');
     });
 
     it('should run globalSetup and globalTeardown only once for run with multiple test files',

@@ -9,12 +9,14 @@
 #include "node_external_reference.h"
 #include "node_internals.h"
 #include "node_process-inl.h"
+#include "node_worker.h"
 #include "path.h"
 #include "util-inl.h"
 #include "uv.h"
 #include "v8-fast-api-calls.h"
 #include "v8.h"
 
+#include <unordered_set>
 #include <vector>
 
 #if HAVE_INSPECTOR
@@ -41,6 +43,7 @@ namespace node {
 
 using v8::Array;
 using v8::ArrayBufferBase;
+using v8::BigInt;
 using v8::CFunction;
 using v8::Context;
 using v8::Float64Array;
@@ -360,6 +363,67 @@ static void GetActiveResourcesInfo(const FunctionCallbackInfo<Value>& args) {
 
   args.GetReturnValue().Set(
       Array::New(env->isolate(), resources_info.data(), resources_info.size()));
+}
+
+static bool KeepsEventLoopAlive(const uv_handle_t* handle) {
+  return uv_is_closing(handle) || (uv_has_ref(handle) && uv_is_active(handle));
+}
+
+// Returns a value for everything that keeps the event loop alive, except for
+// timers because those are managed in JavaScript. A handle or a worker is
+// always represented by the same value, which is the object that owns it or,
+// for the handles of embedders and addons, its address. Requests, immediates
+// and locks cannot be identified. If there are any then the result includes one
+// object for all of them, which is a new object every time.
+static void GetActiveResources(const FunctionCallbackInfo<Value>& args) {
+  Environment* env = Environment::GetCurrent(args);
+  Isolate* isolate = env->isolate();
+  LocalVector<Value> resources(isolate);
+
+  // These are the handles behind timers, immediates, workers and locks.
+  std::unordered_set<const void*> known_handles = {
+      env->timer_handle(),
+      env->immediate_idle_handle(),
+      env->task_queues_async(),
+  };
+
+  for (HandleWrap* wrap : *env->handle_wrap_queue()) {
+    known_handles.insert(wrap->GetHandle());
+    if (!wrap->persistent().IsEmpty() && HandleWrap::IsAlive(wrap) &&
+        KeepsEventLoopAlive(wrap->GetHandle())) {
+      resources.push_back(wrap->GetOwner());
+    }
+  }
+
+  int64_t locks = env->task_queues_async_refs();
+  env->ForEachWorker([&](worker::Worker* worker) {
+    if (worker->has_ref()) {
+      resources.push_back(worker->object());
+      locks--;
+    }
+  });
+
+  std::vector<const uv_handle_t*> handles;
+  uv_walk(
+      env->event_loop(),
+      [](uv_handle_t* handle, void* data) {
+        static_cast<decltype(handles)*>(data)->push_back(handle);
+      },
+      &handles);
+  for (const uv_handle_t* handle : handles) {
+    if (!known_handles.contains(handle) && KeepsEventLoopAlive(handle)) {
+      uint64_t address = reinterpret_cast<uintptr_t>(handle);
+      resources.push_back(BigInt::NewFromUnsigned(isolate, address));
+    }
+  }
+
+  if (env->event_loop()->active_reqs.count > 0 ||
+      env->immediate_info()->ref_count() > 0 || locks > 0) {
+    resources.push_back(Object::New(isolate));
+  }
+
+  args.GetReturnValue().Set(
+      Array::New(isolate, resources.data(), resources.size()));
 }
 
 static void ResourceUsage(const FunctionCallbackInfo<Value>& args) {
@@ -794,6 +858,7 @@ static void CreatePerIsolateProperties(IsolateData* isolate_data,
   SetMethod(isolate, target, "_getActiveRequests", GetActiveRequests);
   SetMethod(isolate, target, "_getActiveHandles", GetActiveHandles);
   SetMethod(isolate, target, "getActiveResourcesInfo", GetActiveResourcesInfo);
+  SetMethod(isolate, target, "getActiveResources", GetActiveResources);
   SetMethod(isolate, target, "_kill", Kill);
   SetMethod(isolate, target, "_rawDebug", RawDebug);
 
@@ -843,6 +908,7 @@ void RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   registry->Register(GetActiveRequests);
   registry->Register(GetActiveHandles);
   registry->Register(GetActiveResourcesInfo);
+  registry->Register(GetActiveResources);
   registry->Register(Kill);
 
   registry->Register(Cwd);

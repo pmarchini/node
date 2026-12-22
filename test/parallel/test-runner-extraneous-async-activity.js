@@ -66,3 +66,18 @@ const { spawnSync } = require('child_process');
   assert.strictEqual(child.status, 1);
   assert.strictEqual(child.signal, null);
 }
+
+{
+  const child = spawnSync(process.execPath, [
+    '--test',
+    '--test-isolation=none',
+    fixtures.path('test-runner', 'async-error-after-slow-hook.mjs'),
+  ]);
+  const stdout = child.stdout.toString();
+  assert.match(stdout, /Error: Test hook "after" at .+async-error-after-slow-hook\.mjs:4:1 generated asynchronous activity after the test ended/m);
+  assert.match(stdout, /pass 1$/m);
+  assert.match(stdout, /fail 0$/m);
+  assert.match(stdout, /cancelled 0$/m);
+  assert.strictEqual(child.status, 1);
+  assert.strictEqual(child.signal, null);
+}
