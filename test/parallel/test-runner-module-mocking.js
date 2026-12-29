@@ -8,10 +8,15 @@ if (!isMainThread) {
 }
 
 const fixtures = require('../common/fixtures');
+const tmpdir = require('../common/tmpdir');
 const assert = require('node:assert');
-const { relative } = require('node:path');
+const { mkdirSync, unlinkSync, writeFileSync } = require('node:fs');
+const { join, relative } = require('node:path');
 const { beforeEach, describe, mock, test } = require('node:test');
 const { pathToFileURL } = require('node:url');
+
+const warnings = [];
+process.on('warning', ({ message }) => warnings.push(message));
 
 test('input validation', async (t) => {
   await t.test('throws if specifier is not a string', (t) => {
@@ -643,6 +648,396 @@ test('mocking a dependency refreshes consumers imported without a mock', async (
   });
 });
 
+test('re-mocking a dependency resets CommonJS consumers required in earlier tests', async (t) => {
+  const dependency = fixtures.path('module-mocking', 'reset-dependency.cjs');
+  const consumer = fixtures.path('module-mocking', 'reset-consumer.cjs');
+
+  await t.test('consumer uses the first mock', (t) => {
+    t.mock.module(dependency, { exports: { default: () => 'first mock' } });
+
+    assert.strictEqual(require(consumer)(), 'first mock');
+  });
+
+  await t.test('consumer uses the second mock', (t) => {
+    t.mock.module(dependency, { exports: { default: () => 'second mock' } });
+
+    assert.strictEqual(require(consumer)(), 'second mock');
+  });
+
+  assert.strictEqual(require(consumer)(), 'original dependency');
+});
+
+test('mocking a core module resets its CommonJS consumers', (t) => {
+  tmpdir.refresh();
+  const consumer = tmpdir.resolve('core-module-consumer.cjs');
+  writeFileSync(consumer, 'module.exports = require("node:readline").fn;');
+  const firstMock = t.mock.module('node:readline', { exports: { fn: 'first' } });
+  assert.strictEqual(require(consumer), 'first');
+  firstMock.restore();
+  assert.strictEqual(require(consumer), undefined);
+
+  t.mock.module('node:readline', { exports: { fn: 'second' } });
+
+  assert.strictEqual(require(consumer), 'second');
+});
+
+test('mocking a CommonJS dependency resets every consumer in the same directory', (t) => {
+  tmpdir.refresh();
+  const dependency = tmpdir.resolve('dependency.cjs');
+  const consumers = [tmpdir.resolve('consumer-a.cjs'), tmpdir.resolve('consumer-b.cjs')];
+  writeFileSync(dependency, 'module.exports = "original";');
+  t.mock.module(dependency).restore(); // Importers are recorded from the first mock on.
+  for (const consumer of consumers) {
+    writeFileSync(consumer, 'module.exports = require("./dependency.cjs");');
+    assert.strictEqual(require(consumer), 'original');
+  }
+
+  t.mock.module(dependency, { exports: { default: 'mocked' } });
+
+  assert.deepStrictEqual(consumers.map((consumer) => require(consumer)), ['mocked', 'mocked']);
+});
+
+test('mocking a dual package resets its CommonJS consumers', (t) => {
+  tmpdir.refresh();
+  const packageDir = tmpdir.resolve('node_modules', 'dual');
+  const consumer = tmpdir.resolve('consumer.cjs');
+  const mocker = tmpdir.resolve('mocker.cjs');
+  mkdirSync(packageDir, { recursive: true });
+  writeFileSync(join(packageDir, 'package.json'), JSON.stringify({
+    name: 'dual',
+    exports: { import: './index.mjs', require: './index.cjs' },
+  }));
+  writeFileSync(join(packageDir, 'index.mjs'), 'export default "original";');
+  writeFileSync(join(packageDir, 'index.cjs'), 'module.exports = "original";');
+  writeFileSync(consumer, 'module.exports = require("dual");');
+  writeFileSync(mocker, `
+    module.exports = (mock) => mock.module('dual', { exports: { default: 'mocked' } });
+  `);
+  require(mocker)(t.mock).restore(); // Importers are recorded from the first mock on.
+  assert.strictEqual(require(consumer), 'original');
+
+  const mocked = require(mocker)(t.mock);
+  assert.strictEqual(require(consumer), 'mocked');
+
+  mocked.restore();
+  assert.strictEqual(require(consumer), 'original');
+});
+
+test('a CommonJS file that mocks a module it never requires is not evaluated again', () => {
+  tmpdir.refresh();
+  const setup = tmpdir.resolve('setup.cjs');
+  const consumer = tmpdir.resolve('setup-consumer.cjs');
+  writeFileSync(tmpdir.resolve('setup-dependency.cjs'), 'module.exports = "original";');
+  writeFileSync(setup, `
+    const { mock } = require('node:test');
+    module.exports = mock.module('./setup-dependency.cjs', { exports: { default: 'mocked' } });
+  `);
+  writeFileSync(consumer, 'module.exports = require("./setup.cjs");');
+
+  const mocked = require(setup);
+
+  assert.strictEqual(require(consumer), mocked);
+  mocked.restore();
+  assert.strictEqual(require(setup), mocked);
+});
+
+test('an ES module that mocks a module it never imports is not evaluated again', async () => {
+  tmpdir.refresh();
+  const setup = pathToFileURL(tmpdir.resolve('setup.mjs'));
+  const consumer = pathToFileURL(tmpdir.resolve('setup-consumer.mjs'));
+  writeFileSync(tmpdir.resolve('setup-dependency.mjs'), 'export default "original";');
+  writeFileSync(setup, `
+    import { mock } from 'node:test';
+    export default mock.module('./setup-dependency.mjs', { exports: { default: 'mocked' } });
+  `);
+  writeFileSync(consumer, 'export { default } from "./setup.mjs";');
+
+  const { default: mocked } = await import(setup);
+
+  assert.strictEqual((await import(consumer)).default, mocked);
+  mocked.restore();
+  assert.strictEqual((await import(setup)).default, mocked);
+});
+
+test('a file that mocks a module it also requires is reset', (t) => {
+  tmpdir.refresh();
+  const helper = tmpdir.resolve('helper.cjs');
+  writeFileSync(tmpdir.resolve('helper-dependency.cjs'), 'module.exports = "original";');
+  writeFileSync(helper, `
+    exports.dependency = require('./helper-dependency.cjs');
+    exports.mockDependency = (mock) => {
+      mock.module('./helper-dependency.cjs', { exports: { default: 'mocked' } });
+    };
+  `);
+  t.mock.module(helper).restore(); // Importers are recorded from the first mock on.
+  const { dependency, mockDependency } = require(helper);
+  assert.strictEqual(dependency, 'original');
+
+  mockDependency(t.mock);
+
+  assert.strictEqual(require(helper).dependency, 'mocked');
+});
+
+test('mocking a module does not reset a file that only resolves it', (t) => {
+  tmpdir.refresh();
+  const dependency = tmpdir.resolve('resolver-dependency.cjs');
+  const resolver = tmpdir.resolve('resolver.cjs');
+  writeFileSync(dependency, 'module.exports = "original";');
+  writeFileSync(resolver, 'exports.path = require.resolve("./resolver-dependency.cjs");');
+  t.mock.module(dependency).restore(); // Resolutions are observed from the first mock on.
+  const original = require(resolver);
+
+  t.mock.module(dependency, { exports: { default: 'mocked' } });
+
+  assert.strictEqual(require(resolver), original);
+});
+
+test('mocking a module does not reset an ES module that only resolves it', async (t) => {
+  tmpdir.refresh();
+  const dependency = pathToFileURL(tmpdir.resolve('resolver-dependency.mjs'));
+  const resolver = pathToFileURL(tmpdir.resolve('resolver.mjs'));
+  writeFileSync(dependency, 'export default "original";');
+  writeFileSync(resolver, 'export const url = import.meta.resolve("./resolver-dependency.mjs");');
+  t.mock.module(dependency).restore(); // Resolutions are observed from the first mock on.
+  const original = await import(resolver);
+
+  t.mock.module(dependency, { exports: { default: 'mocked' } });
+
+  assert.strictEqual(await import(resolver), original);
+});
+
+test('mocking a module resets an ES module that both resolves and imports it', async (t) => {
+  tmpdir.refresh();
+  const dependency = pathToFileURL(tmpdir.resolve('importer-dependency.mjs'));
+  const importer = pathToFileURL(tmpdir.resolve('importer.mjs'));
+  writeFileSync(dependency, 'export default "original";');
+  writeFileSync(importer, `
+    export const url = import.meta.resolve("./importer-dependency.mjs");
+    export const { default: value } = await import(url);
+  `);
+  t.mock.module(dependency).restore(); // Importers are recorded from the first mock on.
+  assert.strictEqual((await import(importer)).value, 'original');
+
+  t.mock.module(dependency, { exports: { default: 'mocked' } });
+
+  assert.strictEqual((await import(importer)).value, 'mocked');
+});
+
+test('a Module._load() wrapper installed before node:test can still change the request', async () => {
+  tmpdir.refresh();
+  const preload = tmpdir.resolve('preload.cjs');
+  const main = tmpdir.resolve('main.cjs');
+  writeFileSync(tmpdir.resolve('db.cjs'), 'module.exports = "real";');
+  writeFileSync(tmpdir.resolve('db.stub.cjs'), 'module.exports = "stub";');
+  writeFileSync(tmpdir.resolve('unrelated.cjs'), '');
+  writeFileSync(preload, `
+    const Module = require('node:module');
+    const { _load } = Module;
+    Module._load = function(request, ...args) {
+      return _load.call(this, request === './db.cjs' ? './db.stub.cjs' : request, ...args);
+    };
+  `);
+  writeFileSync(main, `
+    const { mock } = require('node:test');
+    mock.module('./unrelated.cjs');
+    console.log(require('./db.cjs'));
+  `);
+
+  const { code, stdout, stderr } = await common.spawnPromisified(
+    process.execPath, ['--require', preload, ...process.execArgv, main]);
+
+  assert.strictEqual(code, 0, stderr);
+  assert.strictEqual(stdout.trim(), 'stub');
+});
+
+test('restoring a module that was reset as a consumer keeps its instance', async (t) => {
+  const dependency = fixtures.path('module-mocking', 'reset-dependency.cjs');
+  const consumer = fixtures.path('module-mocking', 'reset-consumer.cjs');
+  t.mock.module(dependency).restore(); // Importers are recorded from the first mock on.
+  require(consumer);
+  t.mock.module(dependency).restore(); // Resets the consumer.
+  const original = require(consumer);
+  const originalNamespace = await import(pathToFileURL(consumer));
+
+  t.mock.module(consumer).restore();
+
+  assert.strictEqual(require(consumer), original);
+  assert.strictEqual(await import(pathToFileURL(consumer)), originalNamespace);
+});
+
+test('restoring a module in a circular dependency resets every CommonJS module in it', (t) => {
+  tmpdir.refresh();
+  const cycleA = tmpdir.resolve('cycle-a.cjs');
+  const cycleB = tmpdir.resolve('cycle-b.cjs');
+  writeFileSync(cycleA, 'exports.b = require("./cycle-b.cjs");');
+  writeFileSync(cycleB, 'exports.a = require("./cycle-a.cjs");');
+  t.mock.module(cycleA).restore(); // Importers are recorded from the first mock on.
+  assert.strictEqual(require(cycleA).b, require(cycleB));
+
+  const mocked = t.mock.module(cycleA, { exports: { default: 'mocked' } });
+  assert.strictEqual(require(cycleB).a, 'mocked');
+  mocked.restore();
+
+  assert.strictEqual(require(cycleA).b, require(cycleB));
+  assert.strictEqual(require(cycleB).a, require(cycleA));
+});
+
+test('restoring a module in a circular dependency resets every ES module in it', async (t) => {
+  tmpdir.refresh();
+  const cycleA = pathToFileURL(tmpdir.resolve('cycle-a.mjs'));
+  const cycleB = pathToFileURL(tmpdir.resolve('cycle-b.mjs'));
+  writeFileSync(cycleA, 'export * as b from "./cycle-b.mjs"; export default "original";');
+  writeFileSync(cycleB, 'export * as a from "./cycle-a.mjs";');
+  t.mock.module(cycleA).restore(); // Importers are recorded from the first mock on.
+  assert.strictEqual((await import(cycleA)).b, await import(cycleB));
+
+  const mocked = t.mock.module(cycleA, { exports: { default: 'mocked' } });
+  assert.strictEqual((await import(cycleB)).a.default, 'mocked');
+  mocked.restore();
+
+  assert.strictEqual((await import(cycleA)).b, await import(cycleB));
+  assert.strictEqual((await import(cycleB)).a, await import(cycleA));
+});
+
+test('restoring a module that imports the running test file keeps its instance', (t) => {
+  tmpdir.refresh();
+  const helper = tmpdir.resolve('test-file-helper.cjs');
+  writeFileSync(helper, `exports.testFile = require(${JSON.stringify(__filename)});`);
+  t.mock.module(helper).restore(); // Importers are recorded from the first mock on.
+  const original = require(helper);
+
+  t.mock.module(helper).restore();
+
+  assert.strictEqual(require(helper), original);
+});
+
+test('restoring a module that imports the running test file indirectly keeps every instance', (t) => {
+  tmpdir.refresh();
+  const dependency = tmpdir.resolve('indirect-dependency.cjs');
+  const helper = tmpdir.resolve('indirect-helper.cjs');
+  writeFileSync(dependency, 'exports.helper = require("./indirect-helper.cjs");');
+  writeFileSync(helper, `exports.testFile = require(${JSON.stringify(__filename)});`);
+  t.mock.module(dependency).restore(); // Importers are recorded from the first mock on.
+  const original = require(dependency);
+  const originalHelper = require(helper);
+
+  t.mock.module(dependency).restore();
+
+  assert.strictEqual(require(dependency), original);
+  assert.strictEqual(require(helper), originalHelper);
+});
+
+test('mocking a dependency resets a consumer that also imports the running test file', (t) => {
+  tmpdir.refresh();
+  const dependency = tmpdir.resolve('shared-dependency.cjs');
+  const consumer = tmpdir.resolve('shared-consumer.cjs');
+  writeFileSync(dependency, 'module.exports = "original";');
+  writeFileSync(consumer, `
+    exports.testFile = require(${JSON.stringify(__filename)});
+    exports.dependency = require('./shared-dependency.cjs');
+  `);
+  t.mock.module(dependency).restore(); // Importers are recorded from the first mock on.
+  require(dependency);
+  assert.strictEqual(require(consumer).dependency, 'original');
+
+  t.mock.module(dependency, { exports: { default: 'mocked' } });
+
+  assert.strictEqual(require(consumer).dependency, 'mocked');
+});
+
+test('restoring a dual package keeps the instance of an ES module wrapper', async (t) => {
+  tmpdir.refresh();
+  const packageDir = tmpdir.resolve('node_modules', 'wrapper');
+  const consumer = pathToFileURL(tmpdir.resolve('consumer.mjs'));
+  mkdirSync(packageDir, { recursive: true });
+  writeFileSync(join(packageDir, 'package.json'), JSON.stringify({
+    name: 'wrapper',
+    exports: { import: './index.mjs', require: './index.cjs' },
+  }));
+  writeFileSync(join(packageDir, 'index.mjs'), 'export { default } from "./index.cjs";');
+  writeFileSync(join(packageDir, 'index.cjs'), 'module.exports = {};');
+  writeFileSync(consumer, `
+    export * as wrapper from 'wrapper';
+    export const mockWrapper = (mock) => mock.module('wrapper');
+  `);
+  t.mock.module('node:readline').restore(); // Importers are recorded from the first mock on.
+  const { mockWrapper, wrapper } = await import(consumer);
+
+  mockWrapper(t.mock).restore();
+
+  assert.strictEqual((await import(consumer)).wrapper, wrapper);
+});
+
+test('restoring a module resets it if its dependency was mocked in the meantime', async (t) => {
+  const dependency = fixtures.path('module-mocking', 'reset-dependency.cjs');
+  const consumer = fixtures.path('module-mocking', 'reset-consumer.cjs');
+  t.mock.module(dependency).restore(); // Importers are recorded from the first mock on.
+  assert.strictEqual(require(consumer)(), 'original dependency');
+  assert.strictEqual((await import(pathToFileURL(consumer))).default(), 'original dependency');
+
+  const mockedConsumer = t.mock.module(consumer);
+  t.mock.module(dependency, { exports: { default: () => 'mocked' } });
+  mockedConsumer.restore();
+
+  assert.strictEqual(require(consumer)(), 'mocked');
+  assert.strictEqual((await import(pathToFileURL(consumer))).default(), 'mocked');
+});
+
+test('mocking a dependency keeps the cached mock of its consumer', async (t) => {
+  tmpdir.refresh();
+  const dependency = tmpdir.resolve('cached-dependency.cjs');
+  const consumer = tmpdir.resolve('cached-consumer.cjs');
+  const nestedConsumer = tmpdir.resolve('cached-nested-consumer.cjs');
+  writeFileSync(dependency, 'module.exports = "original";');
+  writeFileSync(consumer, 'exports.dependency = require("./cached-dependency.cjs");');
+  writeFileSync(nestedConsumer, 'exports.consumer = require("./cached-consumer.cjs");');
+  t.mock.module(dependency).restore(); // Importers are recorded from the first mock on.
+  assert.strictEqual(require(nestedConsumer).consumer.dependency, 'original');
+  const mockedConsumer = t.mock.module(consumer, { cache: true, exports: { fn() {} } });
+  const cachedMock = require(consumer);
+  const cachedNamespace = await import(pathToFileURL(consumer));
+  const cachedNestedConsumer = require(nestedConsumer);
+
+  const mockedDependency = t.mock.module(dependency, { exports: { default: 'mocked' } });
+
+  assert.strictEqual(require(consumer), cachedMock);
+  assert.strictEqual(await import(pathToFileURL(consumer)), cachedNamespace);
+  assert.notStrictEqual(require(nestedConsumer), cachedNestedConsumer);
+
+  mockedDependency.restore();
+  assert.strictEqual(require(consumer), cachedMock);
+  assert.strictEqual(await import(pathToFileURL(consumer)), cachedNamespace);
+
+  mockedConsumer.restore();
+  assert.strictEqual(require(consumer).dependency, 'original');
+  t.mock.module(dependency, { exports: { default: 'mocked again' } });
+  assert.strictEqual(require(consumer).dependency, 'mocked again');
+  assert.strictEqual((await import(pathToFileURL(consumer))).default.dependency, 'mocked again');
+});
+
+test('mocking a dependency of the main module keeps it in require.cache', (t) => {
+  const dependency = fixtures.path('module-mocking', 'reset-dependency.cjs');
+  require(dependency);
+
+  t.mock.module(dependency, { exports: { default: () => 'mocked' } });
+
+  assert.strictEqual(require.cache[__filename], module);
+});
+
+test('restoring a mock works after a consumer was deleted from disk', async (t) => {
+  tmpdir.refresh();
+  const dependency = fixtures.fileURL('module-mocking', 'reset-dependency.mjs');
+  const consumer = tmpdir.resolve('deleted-consumer.mjs');
+  writeFileSync(consumer, `export { default } from ${JSON.stringify(dependency)};`);
+  const mocked = t.mock.module(dependency, { exports: { default: () => 'mocked' } });
+  assert.strictEqual((await import(pathToFileURL(consumer))).default(), 'mocked');
+  unlinkSync(consumer);
+
+  mocked.restore();
+
+  assert.strictEqual((await import(dependency)).default(), 'original dependency');
+});
+
 describe('re-mocking named exports between tests', () => {
   const dependency = fixtures.fileURL('module-mocking', 'reset-named-dependency.mjs');
   const consumer = fixtures.fileURL('module-mocking', 'reset-named-consumer.mjs');
@@ -910,4 +1305,10 @@ test('wrong import syntax should throw error after module mocking', async () => 
   assert.strictEqual(stdout, '');
   assert.match(stderr, /Error \[ERR_MODULE_NOT_FOUND\]: Cannot find module/);
   assert.strictEqual(code, 1);
+});
+
+// Keep this test last: experimental warnings are emitted once per process.
+test('mocking does not emit the module.clearCache() warning', () => {
+  assert.ok(warnings.some((message) => message.startsWith('Module mocking')));
+  assert.deepStrictEqual(warnings.filter((message) => message.includes('clearCache')), []);
 });
