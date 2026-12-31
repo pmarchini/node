@@ -977,6 +977,21 @@ describe('with isolation="none"', () => {
     assert.strictEqual(child.code, 0);
   });
 
+  it('should warn if a test is created after the run has ended', async () => {
+    const child = await common.spawnPromisified(process.execPath, [
+      isolationNoneFixture,
+      '--file', fixtures.path('test-runner', 'isolation-none-late-test.mjs'),
+    ]);
+
+    assert.match(
+      child.stderr,
+      /Warning: The test "late" at .+isolation-none-late-test\.mjs:8:3 was created after the run had ended/
+    );
+    assert.match(child.stdout, /ok 1 - in time/);
+    assert.match(child.stdout, /# tests 1/);
+    assert.strictEqual(child.code, 0);
+  });
+
   it('should end the stream of consecutive runs', async () => {
     const child = await common.spawnPromisified(process.execPath, [
       fixtures.path('test-runner', 'isolation-none-consecutive-runs.mjs'),

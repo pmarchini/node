@@ -1941,9 +1941,10 @@ changes:
     `'none'`, all test files run in the current process. In that case, the run
     ends as soon as all tests and global `after()` hooks have finished, even if
     other code keeps the process alive. Tests that are created later, for example
-    in the callback of a timer, and errors that are thrown later are not part of
-    the results. To create tests after an asynchronous operation, use an
-    asynchronous [`suite()`][] function. **Default:** `'process'`.
+    in the callback of a timer, cause a warning and are not part of the results.
+    Errors that are thrown later are not part of the results either. To create
+    tests after an asynchronous operation, use an asynchronous [`suite()`][]
+    function. **Default:** `'process'`.
   * `only` {boolean} If truthy, the test context will only run tests that
     have the `only` option set
   * `setup` {Function} A function that accepts the `TestsStream` instance
