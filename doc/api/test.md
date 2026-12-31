@@ -1855,6 +1855,11 @@ added:
   - v18.9.0
   - v16.19.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/57394
+    description: If `isolation` is `'none'`, the run ends as soon as all tests
+                 have finished, instead of waiting until nothing keeps the
+                 process alive.
   - version: v27.0.0-alpha.0.5.0
     pr-url: https://github.com/nodejs/node/pull/68082
     description: Added the experimental `repeat` option.
@@ -1933,8 +1938,13 @@ changes:
     spawned. **Default:** `undefined`.
   * `isolation` {string} Configures the type of test isolation. If set to
     `'process'`, each test file is run in a separate child process. If set to
-    `'none'`, all test files run in the current process. **Default:**
-    `'process'`.
+    `'none'`, all test files run in the current process. In that case, the run
+    ends as soon as all tests and global `after()` hooks have finished, even if
+    other code keeps the process alive. Tests that are created later, for example
+    in the callback of a timer, cause a warning and are not part of the results.
+    Errors that are thrown later are not part of the results either. To create
+    tests after an asynchronous operation, use an asynchronous [`suite()`][]
+    function. **Default:** `'process'`.
   * `only` {boolean} If truthy, the test context will only run tests that
     have the `only` option set
   * `setup` {Function} A function that accepts the `TestsStream` instance

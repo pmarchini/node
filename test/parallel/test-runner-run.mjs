@@ -914,6 +914,107 @@ describe('with isolation="none"', () => {
     assert.match(child.stdout, /ok 1 - this should be executed/);
     assert.match(child.stdout, /# tests 1/);
   });
+
+  it('should end the stream while other code keeps the process alive', async () => {
+    const child = await common.spawnPromisified(process.execPath, [
+      fixtures.path('test-runner', 'isolation-none-keep-alive.mjs'),
+      join(testFixtures, 'default-behavior/test/random.cjs'),
+    ]);
+
+    assert.strictEqual(child.stderr, '');
+    assert.deepStrictEqual(child.stdout.trim().split('\n'), [
+      'passed: this should pass',
+      'summary success=true',
+      'stream ended',
+    ]);
+    assert.strictEqual(child.code, 0);
+  });
+
+  it('should end the stream if there are no tests', async () => {
+    const child = await common.spawnPromisified(process.execPath, [
+      fixtures.path('test-runner', 'isolation-none-keep-alive.mjs'),
+    ]);
+
+    assert.strictEqual(child.stderr, '');
+    assert.deepStrictEqual(child.stdout.trim().split('\n'), [
+      'summary success=true',
+      'stream ended',
+    ]);
+    assert.strictEqual(child.code, 0);
+  });
+
+  it('should wait for global after() hooks before ending the stream', async () => {
+    const child = await common.spawnPromisified(process.execPath, [
+      fixtures.path('test-runner', 'isolation-none-keep-alive.mjs'),
+      fixtures.path('test-runner', 'isolation-none-global-after.mjs'),
+    ]);
+
+    assert.strictEqual(child.stderr, '');
+    assert.deepStrictEqual(child.stdout.trim().split('\n'), [
+      'passed: passes',
+      'failed: global after() hook failed',
+      'summary success=false',
+      'stream ended',
+    ]);
+    assert.strictEqual(child.code, 0);
+  });
+
+  it('should report tests that are created while another test is running', async () => {
+    const child = await common.spawnPromisified(process.execPath, [
+      fixtures.path('test-runner', 'isolation-none-keep-alive.mjs'),
+      fixtures.path('test-runner', 'isolation-none-running-test.mjs'),
+    ]);
+
+    assert.strictEqual(child.stderr, '');
+    assert.deepStrictEqual(child.stdout.trim().split('\n'), [
+      'passed: first',
+      'passed: suite',
+      'passed: second',
+      'failed: test could not be started because its parent finished',
+      'summary success=false',
+      'stream ended',
+    ]);
+    assert.strictEqual(child.code, 0);
+  });
+
+  it('should warn if a test is created after the run has ended', async () => {
+    const child = await common.spawnPromisified(process.execPath, [
+      isolationNoneFixture,
+      '--file', fixtures.path('test-runner', 'isolation-none-late-test.mjs'),
+    ]);
+
+    assert.match(
+      child.stderr,
+      /Warning: The test "late" at .+isolation-none-late-test\.mjs:8:3 was created after the run had ended/
+    );
+    assert.match(child.stdout, /ok 1 - in time/);
+    assert.match(child.stdout, /# tests 1/);
+    assert.strictEqual(child.code, 0);
+  });
+
+  it('should end the stream of consecutive runs', async () => {
+    const child = await common.spawnPromisified(process.execPath, [
+      fixtures.path('test-runner', 'isolation-none-consecutive-runs.mjs'),
+      join(testFixtures, 'default-behavior/test/random.cjs'),
+      join(testFixtures, 'default-behavior/test/suite_and_test.cjs'),
+    ]);
+
+    assert.strictEqual(child.stderr, '');
+    assert.strictEqual(child.stdout, 'stream ended\nstream ended\n');
+    assert.strictEqual(child.code, 0);
+  });
+
+  // Regression test for https://github.com/nodejs/node/issues/60020
+  it('should end the stream in a cluster worker', async () => {
+    const child = await common.spawnPromisified(process.execPath, [
+      fixtures.path('test-runner', 'isolation-none-cluster-worker.mjs'),
+      join(testFixtures, 'default-behavior/test/random.cjs'),
+    ]);
+
+    assert.strictEqual(child.stderr, '');
+    assert.strictEqual(child.stdout, 'stream ended\n');
+    assert.strictEqual(child.code, 0);
+  });
 });
 
 // exitHandler doesn't run until after the tests / after hooks finish.
