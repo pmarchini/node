@@ -889,6 +889,36 @@ describe('with isolation="none"', () => {
     assert.match(child.stdout, /# tests 1/);
   });
 
+  it('should fail if an earlier run has loaded the same file', async () => {
+    const child = await common.spawnPromisified(process.execPath, [
+      fixtures.path('test-runner', 'isolation-none-same-file.mjs'),
+      join(testFixtures, 'default-behavior/test/random.cjs'),
+    ]);
+
+    assert.strictEqual(child.stderr, '');
+    assert.deepStrictEqual(child.stdout.trim().split('\n'), [
+      'passed: this should pass',
+      'failed: test file has already been loaded by another run in this process',
+    ]);
+    assert.strictEqual(child.code, 0);
+  });
+
+  it('should fail if a parallel run has loaded the same file', async () => {
+    const child = await common.spawnPromisified(process.execPath, [
+      fixtures.path('test-runner', 'isolation-none-same-file.mjs'),
+      join(testFixtures, 'default-behavior/test/random.cjs'),
+      'parallel',
+    ]);
+
+    assert.strictEqual(child.stderr, '');
+    // Either of the two runs can get the tests of the file.
+    assert.deepStrictEqual(child.stdout.trim().split('\n').sort(), [
+      'failed: test file has already been loaded by another run in this process',
+      'passed: this should pass',
+    ]);
+    assert.strictEqual(child.code, 0);
+  });
+
   it('should skip tests not matching testNamePatterns - RegExp', async () => {
     const child = await common.spawnPromisified(process.execPath, [
       isolationNoneFixture,

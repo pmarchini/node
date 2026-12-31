@@ -1011,6 +1011,13 @@ each other in ways that are not possible when isolation is enabled. For example,
 if a test relies on global state, it is possible for that state to be modified
 by a test originating from another file.
 
+Because imported modules are cached, a test file creates its tests only once per
+process. If [`run()`][] is called more than once in a process with the
+`isolation` option set to `'none'`, a test file that another run has already
+loaded is reported as failed. To run the file again, remove it from the module
+cache first with [`module.clearCache()`][]. This does not remove the modules
+that the file imports.
+
 #### Child process option inheritance
 
 When running tests in process isolation mode (the default), spawned child processes
@@ -5719,6 +5726,7 @@ test.describe('my suite', (suite) => {
 [`diagnostics_channel`]: diagnostics_channel.md
 [`glob(7)`]: https://man7.org/linux/man-pages/man7/glob.7.html
 [`it()`]: #itname-options-fn
+[`module.clearCache()`]: module.md#moduleclearcachespecifier-options
 [`run()`]: #runoptions
 [`suite()`]: #suitename-options-fn
 [`test()`]: #testname-options-fn
