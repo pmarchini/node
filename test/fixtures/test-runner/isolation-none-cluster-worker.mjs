@@ -15,7 +15,7 @@ if (cluster.isPrimary) {
 
   stream.on('end', () => {
     console.log('stream ended');
-    process.exit(0);
+    cluster.worker.disconnect();
   });
   stream.resume();
 }

@@ -1,11 +1,21 @@
 // Creates more tests while the first one is still running.
 import { describe, it, test } from 'node:test';
-import { setTimeout } from 'node:timers/promises';
+import { setImmediate } from 'node:timers/promises';
 
-test('first', () => setTimeout(100));
-setImmediate(() => test('second', () => setTimeout(100)));
+const firstStarted = Promise.withResolvers();
+const secondCreated = Promise.withResolvers();
+
+test('first', async () => {
+  firstStarted.resolve();
+  await secondCreated.promise;
+});
+
+firstStarted.promise.then(() => {
+  test('second', () => setImmediate());
+  secondCreated.resolve();
+});
 
 describe('suite', () => {
   // The suite is already complete by then, so this test never starts.
-  setImmediate(() => it('too late for the suite', () => {}));
+  firstStarted.promise.then(() => it('too late for the suite', () => {}));
 });

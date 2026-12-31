@@ -2,7 +2,8 @@
 // 'beforeExit' is never emitted. The run() stream has to end regardless.
 import { run } from 'node:test';
 
-setInterval(() => {}, 1000);
+// The parent process keeps this pipe open until it ends.
+process.stdin.resume();
 
 const stream = run({ isolation: 'none', files: process.argv.slice(2) });
 
@@ -17,6 +18,6 @@ stream.on('test:summary', ({ success }) => {
 });
 stream.on('end', () => {
   console.log('stream ended');
-  process.exit();
+  process.stdin.pause();
 });
 stream.resume();

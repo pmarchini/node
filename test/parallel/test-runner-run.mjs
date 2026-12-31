@@ -919,7 +919,7 @@ describe('with isolation="none"', () => {
     const child = await common.spawnPromisified(process.execPath, [
       fixtures.path('test-runner', 'isolation-none-keep-alive.mjs'),
       join(testFixtures, 'default-behavior/test/random.cjs'),
-    ], { timeout: common.platformTimeout(10_000) });
+    ]);
 
     assert.strictEqual(child.stderr, '');
     assert.deepStrictEqual(child.stdout.trim().split('\n'), [
@@ -933,7 +933,7 @@ describe('with isolation="none"', () => {
   it('should end the stream if there are no tests', async () => {
     const child = await common.spawnPromisified(process.execPath, [
       fixtures.path('test-runner', 'isolation-none-keep-alive.mjs'),
-    ], { timeout: common.platformTimeout(10_000) });
+    ]);
 
     assert.strictEqual(child.stderr, '');
     assert.deepStrictEqual(child.stdout.trim().split('\n'), [
@@ -947,7 +947,7 @@ describe('with isolation="none"', () => {
     const child = await common.spawnPromisified(process.execPath, [
       fixtures.path('test-runner', 'isolation-none-keep-alive.mjs'),
       fixtures.path('test-runner', 'isolation-none-global-after.mjs'),
-    ], { timeout: common.platformTimeout(10_000) });
+    ]);
 
     assert.strictEqual(child.stderr, '');
     assert.deepStrictEqual(child.stdout.trim().split('\n'), [
@@ -963,7 +963,7 @@ describe('with isolation="none"', () => {
     const child = await common.spawnPromisified(process.execPath, [
       fixtures.path('test-runner', 'isolation-none-keep-alive.mjs'),
       fixtures.path('test-runner', 'isolation-none-running-test.mjs'),
-    ], { timeout: common.platformTimeout(10_000) });
+    ]);
 
     assert.strictEqual(child.stderr, '');
     assert.deepStrictEqual(child.stdout.trim().split('\n'), [
@@ -1009,7 +1009,7 @@ describe('with isolation="none"', () => {
     const child = await common.spawnPromisified(process.execPath, [
       fixtures.path('test-runner', 'isolation-none-cluster-worker.mjs'),
       join(testFixtures, 'default-behavior/test/random.cjs'),
-    ], { timeout: common.platformTimeout(10_000) });
+    ]);
 
     assert.strictEqual(child.stderr, '');
     assert.strictEqual(child.stdout, 'stream ended\n');
